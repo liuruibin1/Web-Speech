@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <title>Web Speech Reader</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #f4f6f8;
+            padding: 40px;
+        }
+
+        .container {
+            max-width: 900px;
+            margin: auto;
+            background: #fff;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+        }
+
+        h2 {
+            margin-bottom: 10px;
+        }
+
+        .section {
+            margin-bottom: 28px;
+        }
+
+        label {
+            font-weight: 600;
+            display: block;
+            margin-bottom: 8px;
+        }
+
+        textarea {
+            width: 100%;
+            min-height: 120px;
+            padding: 12px;
+            font-size: 15px;
+            line-height: 1.6;
+            border-radius: 8px;
+            border: 1px solid #ddd;
+            resize: vertical;
+        }
+
+        .editable-box {
+            padding: 14px;
+            min-height: 180px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            background: #fafafa;
+            line-height: 1.7;
+            font-size: 15px;
+        }
+
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 10px 18px;
+            border-radius: 8px;
+            border: none;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .read {
+            background: #4a90e2;
+            color: white;
+        }
+
+        .stop {
+            background: #e74c3c;
+            color: white;
+        }
+
+        input[type="range"] {
+            width: 120px;
+        }
+
+        select {
+            padding: 6px 10px;
+            border-radius: 6px;
+            border: 1px solid #ccc;
+            font-size: 14px;
+        }
+
+        .hint {
+            font-size: 13px;
+            color: #666;
+            margin-top: 6px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h2>🎧 Web Speech Reader</h2>
+
+        <div class="section">
+            <label for="readText">朗诵内容（点击 Read 才会朗读）</label>
+            <textarea id="readText">I’d like to talk about a trip to Tibet.</textarea>
+            <div class="hint">✔ 只有这里的内容会被朗读</div>
+        </div>
+
+        <div class="section">
+            <label>展示内容（不朗读）</label>
+            <div class="editable-box" contenteditable="true">
+                I’d like to talk about a trip to Tibet that I’ll probably remember for the rest of my life —
+                mainly because it was so badly planned.
+            </div>
+        </div>
+
+        <div class="section controls">
+            <button class="read" onclick="speak()">▶ Read</button>
+            <button class="stop" onclick="stopSpeak()">■ Stop</button>
+
+            <span>Speed</span>
+            <input type="range" min="0.6" max="1.1" step="0.05" value="0.85" id="rate">
+
+            <label>Voice</label>
+            <select id="voiceSelect"></select>
+        </div>
+
+        <div class="hint" id="browserHint"></div>
+    </div>
+
+    <script>
+        let voices = [];
+
+        /** 浏览器能力检测 */
+        (function detectBrowser() {
+            if (!("speechSynthesis" in window)) {
+                document.getElementById("browserHint").innerText =
+                    "❌ 当前浏览器不支持语音朗读，请使用 Chrome / Edge / Safari";
+            } else if (navigator.userAgent.includes("Firefox")) {
+                document.getElementById("browserHint").innerText =
+                    "⚠️ Firefox 对语音朗读支持不完整，建议使用 Chrome 或 Edge";
+            }
+        })();
+
+        /** 加载音源（多浏览器兜底） */
+        function loadVoices() {
+            const list = speechSynthesis.getVoices();
+            if (!list.length) return;
+
+            voices = list;
+
+            const select = document.getElementById("voiceSelect");
+            select.innerHTML = "";
+
+            voices.filter(v => v.lang.startsWith("en")).forEach(v => {
+                const opt = document.createElement("option");
+                opt.value = v.name;
+                opt.textContent = `${v.name} (${v.lang})`;
+                select.appendChild(opt);
+            });
+
+            // 真人感优先
+            const preferred = [
+                "Google US English",
+                "Google UK English",
+                "Microsoft Jenny",
+                "Microsoft Aria",
+                "Samantha"
+            ];
+
+            for (const p of preferred) {
+                const o = [...select.options].find(opt => opt.value.includes(p));
+                if (o) {
+                    select.value = o.value;
+                    break;
+                }
+            }
+        }
+
+        speechSynthesis.onvoiceschanged = loadVoices;
+        setTimeout(loadVoices, 300); // Chrome / Safari 兜底
+
+        /** 分句（人类节奏） */
+        function splitText(text) {
+            return text
+                .replace(/\n+/g, " ")
+                .split(/([,.!?—])/)
+                .reduce((acc, cur) => {
+                    if (/[,.!?—]/.test(cur)) acc[acc.length - 1] += cur;
+                    else acc.push(cur.trim());
+                    return acc;
+                }, [])
+                .filter(Boolean);
+        }
+
+        /** 主朗读函数（稳态） */
+        function speak() {
+            if (!window.speechSynthesis) return;
+
+            speechSynthesis.cancel();
+            speechSynthesis.resume();
+
+            const text = document.getElementById("readText").value;
+            const baseRate = Number(document.getElementById("rate").value);
+            const selectedVoiceName = document.getElementById("voiceSelect").value;
+
+            const parts = splitText(text);
+            const voice = voices.find(v => v.name === selectedVoiceName);
+
+            let i = 0;
+
+            function next() {
+                if (i >= parts.length) return;
+
+                const u = new SpeechSynthesisUtterance(parts[i]);
+                u.lang = "en-US";
+                u.rate = baseRate; // ✅ 直接使用滑块值
+                u.pitch = 1 + (Math.random() * 0.04 - 0.02);
+
+                // Safari 兜底：有 voice 才设
+                if (voice) {
+                    u.voice = voice;
+                    u.lang = voice.lang; // ✅ 关键：voice 自带语言
+                }
+
+                u.onend = () => {
+                    i++;
+                    setTimeout(next, 200);
+                };
+
+                speechSynthesis.speak(u);
+            }
+
+            next();
+        }
+
+        function stopSpeak() {
+            speechSynthesis.cancel();
+        }
+    </script>
+</body>
+
+</html>
